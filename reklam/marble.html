@@ -219,7 +219,7 @@ function busy() { return Object.keys(clearing).length > 0 || Object.keys(rain).l
 
 // ---------------------------------------------------------------- layout
 function layout() {
-  DPR = Math.min(window.devicePixelRatio || 1, 2.5);
+  DPR = Math.min(window.devicePixelRatio || 1, 2); // above 2 costs fill rate with no visible gain
   W = window.innerWidth; H = window.innerHeight;
   cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
   var bs = Math.min(W * 0.9, H * 0.47);
@@ -229,6 +229,7 @@ function layout() {
   L.trayY = L.by + bs + L.cell * 1.75; L.trayW = Math.min(W * 0.94, bs * 1.02);
   L.tcell = L.cell * 0.52;
   L.pwY = L.trayY + L.cell * 2.35; L.pwS = L.cell * 1.3; L.pwGap = Math.min(W * 0.3, bs * 0.33);
+  buildLayers();
 }
 function cellXY(r, c) { return { x: L.bx + L.inset + c * L.cell, y: L.by + L.inset + r * L.cell }; }
 function slotCenter(i) { return { x: W / 2 + (i - 1) * L.trayW / 3, y: L.trayY }; }
@@ -269,10 +270,13 @@ function bigText(str, x, y, size, opt) {
   ctx.lineJoin = "round";
   ctx.globalAlpha = opt.alpha == null ? 1 : opt.alpha;
   if (STYLE.text === "neon") {
-    var glowCol = opt.fill ? "#22e6ff" : (opt.glow || "#ff2bd6");
-    ctx.shadowColor = glowCol; ctx.shadowBlur = size * 0.55;
-    ctx.lineWidth = size * 0.1; ctx.strokeStyle = glowCol; ctx.strokeText(str, 0, 0);
-    ctx.shadowBlur = size * 0.25; ctx.fillStyle = opt.fill ? "#dffbff" : "#ffffff"; ctx.fillText(str, 0, 0);
+    // neon tube lettering from stacked translucent strokes (shadowBlur froze phones)
+    var glowCol = opt.fill ? "#22e6ff" : (opt.glow || "#ff2bd6"), a0 = ctx.globalAlpha;
+    ctx.strokeStyle = glowCol;
+    ctx.globalAlpha = a0 * 0.14; ctx.lineWidth = size * 0.42; ctx.strokeText(str, 0, 0);
+    ctx.globalAlpha = a0 * 0.3; ctx.lineWidth = size * 0.24; ctx.strokeText(str, 0, 0);
+    ctx.globalAlpha = a0; ctx.lineWidth = size * 0.09; ctx.strokeText(str, 0, 0);
+    ctx.fillStyle = opt.fill ? "#dffbff" : "#ffffff"; ctx.fillText(str, 0, 0);
   } else {
     ctx.fillStyle = "rgba(0,0,0,.45)"; ctx.fillText(str, 0, size * 0.08);
     ctx.lineWidth = size * (opt.outline || 0.16); ctx.strokeStyle = opt.stroke || "#1d0f45"; ctx.strokeText(str, 0, 0);
@@ -305,9 +309,11 @@ function confetti(n) {
   }
 }
 function neonBurst(x, y, color, power) {
+  // fewer pieces per block when many blocks burst at once (a 4-line clear is ~29 blocks)
+  var many = Object.keys(clearing).length;
   P({ k: "ring", x: x, y: y, c: color, s: L.cell, life: 0.4 });
-  P({ k: "flash", x: x, y: y, c: color, s: L.cell * 1.2 * power, life: 0.3 });
-  var n = Math.round(7 * power), a0 = Math.random() * Math.PI * 2;
+  if (many <= 10 || Math.random() < 0.25) P({ k: "flash", x: x, y: y, c: color, s: L.cell * 1.2 * power, life: 0.3 });
+  var n = Math.round((many > 16 ? 3 : many > 8 ? 4 : 7) * power), a0 = Math.random() * Math.PI * 2;
   for (var i = 0; i < n; i++) {
     var a = a0 + i * Math.PI * 2 / n + (Math.random() - 0.5) * 0.4, d = L.cell * (1.1 + Math.random() * 1.1) * power;
     P({ k: "streak", x0: x + Math.cos(a) * L.cell * 0.25, y0: y + Math.sin(a) * L.cell * 0.25, a: a, d: d, len: L.cell * (0.7 + Math.random() * 0.5),
@@ -563,6 +569,30 @@ function drawFrame(t) {
   }
 }
 
+// Static layers, drawn once per layout instead of every frame: the background (with the neon floor
+// grid) and the board frame + empty cells. The neon frame glow uses shadowBlur, which is only
+// affordable here.
+var bgLayer = document.createElement("canvas"), boardLayer = document.createElement("canvas"), BM = 0;
+function onLayer(cnv, w, h, fn) {
+  cnv.width = Math.max(1, Math.round(w * DPR)); cnv.height = Math.max(1, Math.round(h * DPR));
+  var saved = ctx; ctx = cnv.getContext("2d"); ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  try { fn(); } finally { ctx = saved; }
+}
+function buildLayers() {
+  onLayer(bgLayer, W, H, function () { drawBackground(0); });
+  BM = L.bs * 0.12;
+  onLayer(boardLayer, L.bs + 2 * BM, L.bs + 2 * BM, function () {
+    ctx.translate(BM - L.bx, BM - L.by);
+    drawFrame(0);
+    var pad = L.cell * 0.06;
+    for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++) {
+      var q = cellXY(r, c);
+      ctx.fillStyle = STYLE.cell; rr(q.x + pad, q.y + pad, L.cell - 2 * pad, L.cell - 2 * pad, L.cell * 0.16); ctx.fill();
+      if (THEME === "neon") { ctx.strokeStyle = "rgba(120,90,255,.2)"; ctx.lineWidth = 1; ctx.stroke(); }
+    }
+  });
+}
+
 function drawClearingCell(cl, q, dt) {
   var cx = q.x + L.cell / 2, cy = q.y + L.cell / 2;
   cl.t += dt;
@@ -648,8 +678,9 @@ function drawParticles(dt) {
         break;
       case "ring":
         ctx.globalAlpha = 0.9 * (1 - u); ctx.translate(p.x, p.y); var rs = p.s * (1 + 0.35 * u);
-        ctx.strokeStyle = p.c; ctx.lineWidth = Math.max(2, L.cell * 0.08); ctx.shadowColor = p.c; ctx.shadowBlur = L.cell * 0.5;
-        rr(-rs / 2, -rs / 2, rs, rs, rs * 0.2); ctx.stroke();
+        ctx.strokeStyle = p.c; rr(-rs / 2, -rs / 2, rs, rs, rs * 0.2);
+        var ra = ctx.globalAlpha; ctx.globalAlpha = ra * 0.3; ctx.lineWidth = Math.max(5, L.cell * 0.3); ctx.stroke();
+        ctx.globalAlpha = ra; ctx.lineWidth = Math.max(2, L.cell * 0.08); ctx.stroke();
         break;
       case "wave":
         ctx.globalAlpha = 0.85 * (1 - u); ctx.strokeStyle = THEME === "neon" ? "#22e6ff" : "#fff3c4"; ctx.lineWidth = Math.max(3, L.cell * 0.12 * (1 - u));
@@ -664,17 +695,19 @@ function drawParticles(dt) {
         var e = 1 - Math.pow(1 - u, 3), hx = p.x0 + Math.cos(p.a) * p.d * e, hy = p.y0 + Math.sin(p.a) * p.d * e;
         var ln = p.len * Math.min(1, u * 3) * (1 - 0.7 * u), tx = hx - Math.cos(p.a) * ln, ty = hy - Math.sin(p.a) * ln;
         ctx.globalAlpha = 1 - u * u; ctx.globalCompositeOperation = "lighter";
-        var sg = ctx.createLinearGradient(tx, ty, hx, hy); sg.addColorStop(0, "rgba(0,0,0,0)"); sg.addColorStop(1, p.c);
-        ctx.strokeStyle = sg; ctx.lineWidth = Math.max(2, L.cell * 0.09 * (1 - 0.4 * u)); ctx.lineCap = "round"; ctx.shadowColor = p.c; ctx.shadowBlur = L.cell * 0.4;
-        ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(hx, hy); ctx.stroke();
+        ctx.strokeStyle = p.c; ctx.lineCap = "round"; ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(hx, hy);
+        var sa = ctx.globalAlpha, sw2 = Math.max(2, L.cell * 0.09 * (1 - 0.4 * u));
+        ctx.globalAlpha = sa * 0.35; ctx.lineWidth = sw2 * 3; ctx.stroke();
+        ctx.globalAlpha = sa; ctx.lineWidth = sw2; ctx.stroke();
         break;
       case "racer":
         var along = (p.flip ? 1 - u : u) * p.len, rx = p.h ? p.x0 + along : p.x0, ry = p.h ? p.y0 : p.y0 + along, tl = L.cell * 2.2;
         var bx2 = p.h ? rx - (p.flip ? -tl : tl) : rx, by2 = p.h ? ry : ry - (p.flip ? -tl : tl);
         ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = 1;
         var rgd = ctx.createLinearGradient(bx2, by2, rx, ry); rgd.addColorStop(0, "rgba(0,0,0,0)"); rgd.addColorStop(1, "#ffffff");
-        ctx.strokeStyle = rgd; ctx.lineWidth = L.cell * 0.18; ctx.lineCap = "round"; ctx.shadowColor = p.c; ctx.shadowBlur = L.cell * 0.8;
-        ctx.beginPath(); ctx.moveTo(bx2, by2); ctx.lineTo(rx, ry); ctx.stroke();
+        ctx.lineCap = "round"; ctx.beginPath(); ctx.moveTo(bx2, by2); ctx.lineTo(rx, ry);
+        ctx.strokeStyle = p.c; ctx.globalAlpha = 0.35; ctx.lineWidth = L.cell * 0.5; ctx.stroke();
+        ctx.strokeStyle = rgd; ctx.globalAlpha = 1; ctx.lineWidth = L.cell * 0.18; ctx.stroke();
         break;
       case "quarter":
         var im = imgs[GEM_NAMES[p.gem]];
@@ -731,8 +764,9 @@ function drawPowers(t, hint) {
     ctx.save(); ctx.translate(c.x, c.y); ctx.scale(pulse * (focus ? 1.08 : 1), pulse * (focus ? 1.08 : 1)); ctx.translate(-c.x, -c.y);
     ctx.globalAlpha = on || powerUsed === TXT.powers[i] ? 1 : 0.45;
     if (on) { // glow behind the active boxes
-      ctx.save(); ctx.shadowColor = THEME === "neon" ? "#ff2bd6" : "#ffd36b"; ctx.shadowBlur = s * (focus ? 0.7 : 0.35);
-      ctx.fillStyle = "rgba(255,220,120,.25)"; rr(x, y, s, s, s * 0.22); ctx.fill(); ctx.restore();
+      var gc = THEME === "neon" ? "255,43,214" : "255,211,107", gp = s * (focus ? 0.22 : 0.12);
+      ctx.fillStyle = "rgba(" + gc + ",.18)"; rr(x - gp, y - gp, s + 2 * gp, s + 2 * gp, s * 0.3); ctx.fill();
+      ctx.fillStyle = "rgba(" + gc + ",.25)"; rr(x - gp / 2, y - gp / 2, s + gp, s + gp, s * 0.26); ctx.fill();
     }
     var boxImg = i === 0 ? imgs.pw_box_hold : (i === 1 && jokerArmed ? imgs.pw_box_armed : imgs.pw_box);
     if (ready(boxImg)) ctx.drawImage(boxImg, x - s * 0.06, y - s * 0.06, s * 1.12, s * 1.12); else { ctx.fillStyle = "#231c47"; rr(x, y, s, s, s * 0.22); ctx.fill(); }
@@ -790,7 +824,7 @@ function drawHint(t, h) {
 
 function draw(t, dt) {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  drawBackground(t);
+  ctx.drawImage(bgLayer, 0, 0, W, H);
   var sx = 0, sy = 0;
   if (shake > 0) { sx = (Math.random() - 0.5) * shake; sy = (Math.random() - 0.5) * shake; shake = Math.max(0, shake - dt * 40); }
   ctx.save(); ctx.translate(sx, sy);
@@ -804,7 +838,7 @@ function draw(t, dt) {
   ctx.font = Math.round(L.bs * 0.05) + "px " + BODY; ctx.textAlign = "center"; ctx.textBaseline = "alphabetic"; ctx.fillStyle = "rgba(255,255,255,.75)";
   ctx.fillText(TXT.score + "  " + Math.round(shownScore).toLocaleString(LANG === "tr" ? "tr-TR" : "en-US"), W / 2, L.by - L.bs * 0.035);
 
-  drawFrame(t);
+  ctx.drawImage(boardLayer, L.bx - BM, L.by - BM, L.bs + 2 * BM, L.bs + 2 * BM);
 
   var g = drag ? dragGeom() : null, pv = {}, glow = {};
   if (g && g.ok) {
@@ -819,7 +853,6 @@ function draw(t, dt) {
 
   for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++) {
     var q = cellXY(r, c), k = key(r, c), pad = L.cell * 0.06;
-    ctx.fillStyle = STYLE.cell; rr(q.x + pad, q.y + pad, L.cell - 2 * pad, L.cell - 2 * pad, L.cell * 0.16); ctx.fill();
     if (glow[k] === 2) { ctx.fillStyle = "rgba(127,230,255," + (0.22 + 0.12 * Math.sin(t * 12)) + ")"; rr(q.x + pad, q.y + pad, L.cell - 2 * pad, L.cell - 2 * pad, L.cell * 0.16); ctx.fill(); }
     var cl = clearing[k];
     if (cl) { if (drawClearingCell(cl, q, dt)) { board[r][c] = -1; delete clearing[k]; } continue; }
@@ -866,7 +899,7 @@ function draw(t, dt) {
       ctx.save(); ctx.translate(x.x, yy); ctx.rotate(-0.08); ctx.scale(sc, sc); ctx.globalAlpha = al;
       ctx.font = x.size + "px " + FONT; var w = ctx.measureText(x.s).width + x.size * 1.2;
       var bgd = ctx.createLinearGradient(0, -x.size, 0, x.size);
-      if (THEME === "neon") { bgd.addColorStop(0, "#ff2bd6"); bgd.addColorStop(1, "#7b2cff"); ctx.shadowColor = "#ff2bd6"; ctx.shadowBlur = x.size * 0.8; }
+      if (THEME === "neon") { bgd.addColorStop(0, "#ff2bd6"); bgd.addColorStop(1, "#7b2cff"); ctx.fillStyle = "rgba(255,43,214,.3)"; rr(-w / 2 - 6, -x.size * 0.75 - 6, w + 12, x.size * 1.5 + 12, x.size * 0.6); ctx.fill(); }
       else { bgd.addColorStop(0, "#ff7a59"); bgd.addColorStop(1, "#d6304a"); }
       ctx.fillStyle = bgd; rr(-w / 2, -x.size * 0.75, w, x.size * 1.5, x.size * 0.5); ctx.fill();
       ctx.shadowBlur = 0; ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(x.s, 0, x.size * 0.05);
@@ -915,8 +948,10 @@ function ctaShape(x, y, w, h, big) {
   ctx.save();
   if (THEME === "neon") {
     var g = ctx.createLinearGradient(x, y, x + w, y); g.addColorStop(0, "#ff2bd6"); g.addColorStop(1, "#7b2cff");
-    ctx.shadowColor = "#ff2bd6"; ctx.shadowBlur = h * (big ? 0.6 : 0.35); ctx.fillStyle = g; rr(x, y, w, h, h * (big ? 0.3 : 0.5)); ctx.fill();
-    ctx.shadowBlur = 0; ctx.strokeStyle = "rgba(255,255,255,.7)"; ctx.lineWidth = 2; ctx.stroke();
+    var gp2 = h * (big ? 0.18 : 0.1);
+    ctx.fillStyle = "rgba(255,43,214,.25)"; rr(x - gp2, y - gp2, w + 2 * gp2, h + 2 * gp2, h * (big ? 0.4 : 0.6)); ctx.fill();
+    ctx.fillStyle = g; rr(x, y, w, h, h * (big ? 0.3 : 0.5)); ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,.7)"; ctx.lineWidth = 2; ctx.stroke();
   } else {
     if (big) { ctx.fillStyle = "#b98a1f"; rr(x, y + 6, w, h, h * 0.3); ctx.fill(); }
     var g2 = ctx.createLinearGradient(0, y, 0, y + h); g2.addColorStop(0, "#ffe08a"); g2.addColorStop(1, "#f2b632");
@@ -933,7 +968,7 @@ function drawEnd(t, dt) {
   var lg = imgs.logo, lw = Math.min(W * 0.78, H * 0.5), cy = H * 0.2;
   if (ready(lg)) {
     var lh = lw * lg.naturalHeight / lg.naturalWidth, s = 0.9 + 0.1 * Math.min(1, endT / 0.5) + Math.sin(t * 2) * 0.015;
-    ctx.save(); ctx.translate(W / 2, cy); ctx.scale(s, s); if (THEME === "neon") { ctx.shadowColor = "#ff2bd6"; ctx.shadowBlur = 30; }
+    ctx.save(); ctx.translate(W / 2, cy); ctx.scale(s, s);
     ctx.drawImage(lg, -lw / 2, -lh / 2, lw, lh); ctx.restore();
   }
   var ts = Math.min(W * 0.072, H * 0.046);
